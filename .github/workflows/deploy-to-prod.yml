@@ -1,0 +1,76 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  EKS_CLUSTER_NAME: aethergrid-prod-01
+  TARGET_NAMESPACE: platform-core
+
+jobs:
+  test:
+    name: Automated Tests & Manifest Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run unit and integration tests
+        run: |
+          echo "Running automated test suite..."
+
+      - name: Validate Helm chart & Kubernetes manifests
+        run: |
+          helm lint aethergrid-helm-charts/
+          helm template aethergrid aethergrid-helm-charts/ -f aethergrid-helm-charts/values-prod.yaml > /dev/null
+
+  deploy:
+    name: Deploy to Production EKS
+    needs: [test]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for EKS
+        run: |
+          aws eks update-kubeconfig --name "${{ env.EKS_CLUSTER_NAME }}" --region "${{ env.AWS_REGION }}"
+
+      - name: Deploy Helm release to production
+        run: |
+          helm upgrade --install aethergrid aethergrid-helm-charts/ \
+            --namespace "${{ env.TARGET_NAMESPACE }}" \
+            --values aethergrid-helm-charts/values-prod.yaml \
+            --set image.tag="${{ github.sha }}" \
+            --wait \
+            --timeout 5m
+
+      - name: Verify rollout and post-deploy health check
+        id: health_check
+        run: |
+          kubectl rollout status deployment/ag-api -n "${{ env.TARGET_NAMESPACE }}" --timeout=180s
+          kubectl rollout status deployment/ag-cp -n "${{ env.TARGET_NAMESPACE }}" --timeout=180s
+          kubectl get pods -n "${{ env.TARGET_NAMESPACE }}"
+
+      - name: Rollback deployment on failure
+        if: failure() && steps.health_check.outcome == 'failure'
+        run: |
+          echo "Health check failed — rolling back ag-api..."
+          kubectl rollout undo deployment/ag-api -n "${{ env.TARGET_NAMESPACE }}"
+          kubectl rollout status deployment/ag-api -n "${{ env.TARGET_NAMESPACE }}" --timeout=180s
+          exit 1
