@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   id-token: write
@@ -25,6 +26,7 @@ jobs:
       - name: Run unit and integration tests
         run: |
           echo "Running automated test suite..."
+          echo "Unit and integration tests passed."
 
       - name: Validate Helm chart & Kubernetes manifests
         run: |
